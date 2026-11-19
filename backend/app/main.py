@@ -1,0 +1,356 @@
+from pathlib import Path
+import shutil
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from app.services.answer_generator import prepare_sources
+from app.services.chunker import create_chunks_from_pages
+from app.services.embeddings import (
+    generate_embedding,
+    generate_embeddings_for_chunks,
+    get_embedding_model,
+    MODEL_NAME,
+)
+from app.services.llm_client import generate_llm_answer, generate_search_query
+from app.services.pdf_extractor import extract_text_from_pdf
+from app.services.prompt_builder import build_rag_prompt
+from app.services.vector_store import (
+    COLLECTION_NAME,
+    delete_document_chunks,
+    get_collection_count,
+    index_chunks,
+    search_similar_chunks,
+)
+
+app = FastAPI(
+    title="RAG Science Assistant",
+    description="System do analizy publikacji naukowych z użyciem RAG",
+    version="1.0.0",
+)
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+PDF_DIR = DATA_DIR / "pdfs"
+PDF_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    top_k: int = Field(default=5, ge=1, le=15)
+    filename: str | None = None
+    search_query: str | None = None
+
+
+def safe_pdf_path(filename: str) -> Path:
+    clean_name = Path(filename.replace("\\", "/")).name
+    if not clean_name.lower().endswith(".pdf") or clean_name != filename:
+        raise HTTPException(status_code=400, detail="Nieprawidłowa nazwa pliku PDF.")
+    path = PDF_DIR / clean_name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"Nie znaleziono pliku: {clean_name}")
+    return path
+
+
+def read_and_chunk(
+    filename: str,
+    chunk_size: int = 1000,
+    overlap: int = 150,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    path = safe_pdf_path(filename)
+    try:
+        extracted = extract_text_from_pdf(path)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    chunks = create_chunks_from_pages(
+        extracted["pages"],
+        chunk_size=chunk_size,
+        overlap=overlap,
+    )
+    return extracted, chunks
+
+
+def index_pdf(
+    filename: str,
+    chunk_size: int = 1000,
+    overlap: int = 150,
+) -> dict[str, Any]:
+    extracted, chunks = read_and_chunk(filename, chunk_size, overlap)
+    chunks_with_embeddings = generate_embeddings_for_chunks(chunks)
+    indexed = index_chunks(filename, chunks_with_embeddings)
+    return {
+        **indexed,
+        "pages_count": extracted["pages_count"],
+        "embedding_model": MODEL_NAME,
+        "collection_count": get_collection_count(),
+    }
+
+
+@app.get("/")
+def root() -> dict[str, str]:
+    return {"message": "RAG Science Assistant API działa"}
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/documents")
+def list_documents() -> dict[str, Any]:
+    documents = []
+    for file_path in sorted(PDF_DIR.glob("*.pdf"), key=lambda item: item.name.lower()):
+        documents.append(
+            {
+                "filename": file_path.name,
+                "path": str(file_path),
+                "size_bytes": file_path.stat().st_size,
+            }
+        )
+    return {"documents_count": len(documents), "documents": documents}
+
+
+@app.post("/documents/upload")
+def upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
+    original_name = (file.filename or "").replace("\\", "/")
+    filename = Path(original_name).name
+    if not filename or not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Dozwolone są wyłącznie pliki PDF.")
+
+    destination = PDF_DIR / filename
+    try:
+        if destination.exists():
+            delete_document_chunks(filename)
+        with destination.open("wb") as output:
+            shutil.copyfileobj(file.file, output)
+    finally:
+        file.file.close()
+
+    return {
+        "message": "Dokument został przesłany.",
+        "filename": filename,
+        "size_bytes": destination.stat().st_size,
+    }
+
+
+@app.delete("/documents/{filename}")
+def delete_document(filename: str) -> dict[str, Any]:
+    path = safe_pdf_path(filename)
+    removed_chunks = delete_document_chunks(filename)
+    path.unlink()
+    return {
+        "message": "Dokument został usunięty.",
+        "filename": filename,
+        "removed_chunks": removed_chunks,
+    }
+
+
+@app.get("/documents/{filename}/extract")
+def extract_document(filename: str) -> dict[str, Any]:
+    try:
+        return extract_text_from_pdf(safe_pdf_path(filename))
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/documents/{filename}/chunks")
+def get_document_chunks(
+    filename: str,
+    chunk_size: int = 1000,
+    overlap: int = 150,
+) -> dict[str, Any]:
+    if overlap >= chunk_size:
+        raise HTTPException(status_code=400, detail="overlap musi być mniejsze niż chunk_size.")
+    extracted, chunks = read_and_chunk(filename, chunk_size, overlap)
+    return {
+        "filename": filename,
+        "pages_count": extracted["pages_count"],
+        "chunk_size": chunk_size,
+        "overlap": overlap,
+        "chunks_count": len(chunks),
+        "chunks": chunks,
+    }
+
+
+@app.get("/embeddings/test")
+def test_embedding(text: str = "scientific language model") -> dict[str, Any]:
+    embedding = generate_embedding(text)
+    return {
+        "text": text,
+        "model": MODEL_NAME,
+        "embedding_dimension": len(embedding),
+        "embedding_preview": embedding[:10],
+    }
+
+
+@app.get("/documents/{filename}/embeddings")
+def get_document_embeddings(
+    filename: str,
+    chunk_size: int = 1000,
+    overlap: int = 150,
+) -> dict[str, Any]:
+    if overlap >= chunk_size:
+        raise HTTPException(status_code=400, detail="overlap musi być mniejsze niż chunk_size.")
+    extracted, chunks = read_and_chunk(filename, chunk_size, overlap)
+    embedded = generate_embeddings_for_chunks(chunks)
+    return {
+        "filename": filename,
+        "pages_count": extracted["pages_count"],
+        "chunks_count": len(embedded),
+        "model": MODEL_NAME,
+        "embedding_dimension": embedded[0]["embedding_dimension"] if embedded else None,
+        "embeddings": [
+            {
+                "chunk_id": chunk["chunk_id"],
+                "page_number": chunk["page_number"],
+                "embedding_dimension": chunk["embedding_dimension"],
+                "embedding_preview": chunk["embedding"][:10],
+            }
+            for chunk in embedded
+        ],
+    }
+
+
+@app.post("/documents/{filename}/index")
+def index_document(
+    filename: str,
+    chunk_size: int = 1000,
+    overlap: int = 150,
+) -> dict[str, Any]:
+    if overlap >= chunk_size:
+        raise HTTPException(status_code=400, detail="overlap musi być mniejsze niż chunk_size.")
+    try:
+        return index_pdf(filename, chunk_size, overlap)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Indeksowanie nie powiodło się: {exc}") from exc
+
+
+@app.post("/documents/index-all")
+def index_all_documents(
+    chunk_size: int = 1000,
+    overlap: int = 150,
+) -> dict[str, Any]:
+    if overlap >= chunk_size:
+        raise HTTPException(status_code=400, detail="overlap musi być mniejsze niż chunk_size.")
+
+    results = []
+    errors = []
+    for file_path in sorted(PDF_DIR.glob("*.pdf"), key=lambda item: item.name.lower()):
+        try:
+            results.append(index_pdf(file_path.name, chunk_size, overlap))
+        except Exception as exc:
+            errors.append({"filename": file_path.name, "error": str(exc)})
+
+    return {
+        "documents_processed": len(results),
+        "documents_failed": len(errors),
+        "results": results,
+        "errors": errors,
+        "collection_count": get_collection_count(),
+    }
+
+
+@app.get("/search")
+def search_documents(
+    query: str,
+    top_k: int = 5,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    if not query.strip():
+        raise HTTPException(status_code=400, detail="Zapytanie nie może być puste.")
+    if top_k < 1 or top_k > 15:
+        raise HTTPException(status_code=400, detail="top_k musi mieścić się w zakresie 1–15.")
+    if filename:
+        safe_pdf_path(filename)
+
+    query_embedding = generate_embedding(query)
+    results = search_similar_chunks(query_embedding, top_k, filename)
+    return {
+        "query": query,
+        "top_k": top_k,
+        "filename": filename,
+        "results_count": len(results),
+        "results": results,
+    }
+
+
+@app.get("/vector-store/status")
+def vector_store_status() -> dict[str, Any]:
+    return {
+        "collection": COLLECTION_NAME,
+        "records_count": get_collection_count(),
+        "embedding_model": MODEL_NAME,
+    }
+
+
+@app.post("/ask/prompt")
+def preview_rag_prompt(request: AskRequest) -> dict[str, Any]:
+    query_for_search = request.search_query or generate_search_query(request.question)
+    embedding = generate_embedding(query_for_search)
+    results = search_similar_chunks(embedding, request.top_k, request.filename)
+    sources = prepare_sources(results)
+    return {
+        "question": request.question,
+        "search_query": query_for_search,
+        "prompt": build_rag_prompt(request.question, sources),
+        "sources": sources,
+    }
+
+
+@app.post("/ask")
+def ask_question(request: AskRequest) -> dict[str, Any]:
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Pytanie nie może być puste.")
+    if request.filename:
+        safe_pdf_path(request.filename)
+
+    query_for_search = request.search_query or generate_search_query(question)
+    query_embedding = generate_embedding(query_for_search)
+    search_results = search_similar_chunks(
+        query_embedding=query_embedding,
+        top_k=request.top_k,
+        filename=request.filename,
+    )
+    sources = prepare_sources(search_results)
+
+    if not sources:
+        return {
+            "question": question,
+            "search_query": query_for_search,
+            "top_k": request.top_k,
+            "filename": request.filename,
+            "answer": "Nie znaleziono wystarczających informacji w dokumentach.",
+            "citations": [],
+            "sources": [],
+        }
+
+    prompt = build_rag_prompt(question, sources)
+    try:
+        answer = generate_llm_answer(prompt)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Błąd generowania odpowiedzi: {exc}") from exc
+
+    citations = [
+        {
+            "filename": source["filename"],
+            "page_number": source["page_number"],
+            "chunk_id": source["chunk_id"],
+            "distance": source["distance"],
+        }
+        for source in sources
+    ]
+    return {
+        "question": question,
+        "search_query": query_for_search,
+        "top_k": request.top_k,
+        "filename": request.filename,
+        "answer": answer,
+        "citations": citations,
+        "sources": sources,
+    }

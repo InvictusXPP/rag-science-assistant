@@ -1,0 +1,36 @@
+# Secrets
+.env
+**/.env
+!.env.example
+!**/.env.example
+
+# Python
+.venv/
+**/.venv/
+venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local document/vector data (recreate by uploading and indexing PDFs)
+backend/app/data/pdfs/*
+!backend/app/data/pdfs/.gitkeep
+backend/app/data/chroma/
+backend/app/data/extracted/
+*.sqlite
+*.sqlite3
+
+# Node
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
