@@ -121,9 +121,4 @@ Z katalogu `backend`, przy aktywnym środowisku:
 pytest
 ```
 
-## Ważne ograniczenia
 
-- Cytowania wskazują dokument i stronę źródłową, ale należy sprawdzać, czy treść cytatu rzeczywiście wspiera odpowiedź.
-- Wartości `distance` są zależne od modelu i konfiguracji; nie należy traktować ich jako uniwersalnego prawdopodobieństwa poprawności.
-- Wersja bazowa indeksuje tekstowy PDF. Skanowane dokumenty bez warstwy tekstowej wymagają OCR.
-- Do produkcyjnego wdrożenia należy dodać uwierzytelnianie, limity uploadu, zarządzanie zadaniami indeksowania i monitoring kosztów API.
