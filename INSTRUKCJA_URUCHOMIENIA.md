@@ -52,7 +52,7 @@ Otwórz plik `backend/.env` i ustaw własny klucz:
 
 ```env
 GEMINI_API_KEY=TU_WKLEJ_SWOJ_KLUCZ
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 Uruchom backend:

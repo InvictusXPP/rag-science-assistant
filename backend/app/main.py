@@ -6,7 +6,10 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from app.services.answer_generator import prepare_sources
-from app.services.chunker import create_chunks_from_pages
+from app.services.arxiv_import import download_arxiv_pdf
+from app.services import document_catalog
+from app.services.citation_parser import analyze_citations
+from app.services.chunker import create_chunks_from_pages, limit_chunks_to_model_tokens
 from app.services.embeddings import (
     generate_embedding,
     generate_embeddings_for_chunks,
@@ -40,6 +43,11 @@ class AskRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=15)
     filename: str | None = None
     search_query: str | None = None
+    rewrite_query: bool = True
+
+
+class ArxivRequest(BaseModel):
+    identifier: str = Field(min_length=1, max_length=200)
 
 
 def safe_pdf_path(filename: str) -> Path:
@@ -68,6 +76,8 @@ def read_and_chunk(
         chunk_size=chunk_size,
         overlap=overlap,
     )
+    model = get_embedding_model()
+    chunks = limit_chunks_to_model_tokens(chunks, model.tokenizer, model.max_seq_length)
     return extracted, chunks
 
 
@@ -108,6 +118,10 @@ def list_documents() -> dict[str, Any]:
                 "size_bytes": file_path.stat().st_size,
             }
         )
+    document_catalog.sync_local_documents(documents)
+    catalog = document_catalog.list_catalog()
+    for document in documents:
+        document.update(catalog.get(document["filename"], {}))
     return {"documents_count": len(documents), "documents": documents}
 
 
@@ -131,7 +145,23 @@ def upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
         "message": "Dokument został przesłany.",
         "filename": filename,
         "size_bytes": destination.stat().st_size,
+        "cataloged": document_catalog.upsert_document(filename, destination.stat().st_size),
     }
+
+
+@app.post("/documents/import-arxiv")
+def import_arxiv_document(request: ArxivRequest) -> dict[str, Any]:
+    import httpx
+    try:
+        result = download_arxiv_pdf(request.identifier, PDF_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Nie udało się pobrać publikacji z arXiv: {exc}") from exc
+    result["cataloged"] = document_catalog.upsert_document(result["filename"], result["size_bytes"], "arxiv", result["arxiv_id"])
+    return result
 
 
 @app.delete("/documents/{filename}")
@@ -139,6 +169,7 @@ def delete_document(filename: str) -> dict[str, Any]:
     path = safe_pdf_path(filename)
     removed_chunks = delete_document_chunks(filename)
     path.unlink()
+    document_catalog.delete_document(filename)
     return {
         "message": "Dokument został usunięty.",
         "filename": filename,
@@ -288,7 +319,7 @@ def vector_store_status() -> dict[str, Any]:
 
 @app.post("/ask/prompt")
 def preview_rag_prompt(request: AskRequest) -> dict[str, Any]:
-    query_for_search = request.search_query or generate_search_query(request.question)
+    query_for_search = request.search_query or (generate_search_query(request.question) if request.rewrite_query else request.question.strip())
     embedding = generate_embedding(query_for_search)
     results = search_similar_chunks(embedding, request.top_k, request.filename)
     sources = prepare_sources(results)
@@ -308,7 +339,7 @@ def ask_question(request: AskRequest) -> dict[str, Any]:
     if request.filename:
         safe_pdf_path(request.filename)
 
-    query_for_search = request.search_query or generate_search_query(question)
+    query_for_search = request.search_query or (generate_search_query(question) if request.rewrite_query else question)
     query_embedding = generate_embedding(query_for_search)
     search_results = search_similar_chunks(
         query_embedding=query_embedding,
@@ -326,6 +357,9 @@ def ask_question(request: AskRequest) -> dict[str, Any]:
             "answer": "Nie znaleziono wystarczających informacji w dokumentach.",
             "citations": [],
             "sources": [],
+            "cited_sources": [],
+            "invalid_citations": [],
+            "uncited_sentences": [],
         }
 
     prompt = build_rag_prompt(question, sources)
@@ -336,21 +370,14 @@ def ask_question(request: AskRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Błąd generowania odpowiedzi: {exc}") from exc
 
-    citations = [
-        {
-            "filename": source["filename"],
-            "page_number": source["page_number"],
-            "chunk_id": source["chunk_id"],
-            "distance": source["distance"],
-        }
-        for source in sources
-    ]
+    citation_analysis = analyze_citations(answer, sources)
     return {
         "question": question,
         "search_query": query_for_search,
         "top_k": request.top_k,
         "filename": request.filename,
         "answer": answer,
-        "citations": citations,
+        "citations": citation_analysis["cited_sources"],
         "sources": sources,
+        **citation_analysis,
     }

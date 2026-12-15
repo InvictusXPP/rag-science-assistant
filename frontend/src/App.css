@@ -461,6 +461,34 @@ button:disabled {
   background: #171717;
 }
 
+.rewrite-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 14px;
+  color: #c5c5c5;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.rewrite-option input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: #e2e2e2;
+  cursor: pointer;
+}
+
+.rewrite-option input[type='checkbox']:focus-visible {
+  outline: 2px solid #cfcfcf;
+  outline-offset: 3px;
+}
+
 .question-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 105px;

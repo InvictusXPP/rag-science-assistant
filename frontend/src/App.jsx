@@ -4,6 +4,7 @@ import {
   deleteDocument,
   getDocuments,
   getVectorStoreStatus,
+  importArxiv,
   indexAllDocuments,
   indexDocument,
   uploadDocument,
@@ -27,8 +28,10 @@ function App() {
   const [indexFilename, setIndexFilename] = useState('')
   const [searchFilename, setSearchFilename] = useState('')
   const [fileToUpload, setFileToUpload] = useState(null)
+  const [arxivId, setArxivId] = useState('')
   const [question, setQuestion] = useState('')
   const [topK, setTopK] = useState(5)
+  const [rewriteQuery, setRewriteQuery] = useState(true)
   const [chunkSize, setChunkSize] = useState(1000)
   const [overlap, setOverlap] = useState(150)
   const [answerResult, setAnswerResult] = useState(null)
@@ -116,6 +119,17 @@ function App() {
     )
   }
 
+  async function handleArxivImport(event) {
+    event.preventDefault()
+    if (!arxivId.trim()) return
+    const result = await runAction('arxiv', (item) => `Pobrano dokument: ${item.filename}`, () => importArxiv(arxivId.trim()))
+    if (result) {
+      setIndexFilename(result.filename)
+      setSearchFilename(result.filename)
+      setArxivId('')
+    }
+  }
+
   async function handleIndexAll() {
     await runAction(
       'index-all',
@@ -134,7 +148,7 @@ function App() {
     const result = await runAction(
       'ask',
       'Wygenerowano odpowiedź.',
-      () => askQuestion({ question: question.trim(), filename: searchFilename, topK }),
+      () => askQuestion({ question: question.trim(), filename: searchFilename, topK, rewriteQuery }),
     )
     if (result) setAnswerResult(result)
   }
@@ -174,6 +188,13 @@ function App() {
               {busy === 'upload' ? 'Przesyłanie…' : 'Prześlij dokument'}
             </button>
           </div>
+          <form onSubmit={handleArxivImport} className="upload-control">
+            <label htmlFor="arxiv-id">Import z arXiv</label>
+            <input id="arxiv-id" value={arxivId} onChange={(event) => setArxivId(event.target.value)} placeholder="np. 2005.11401" />
+            <button type="submit" className="button button-secondary full-width" disabled={busy !== '' || !arxivId.trim()}>
+              {busy === 'arxiv' ? 'Pobieranie…' : 'Pobierz publikację'}
+            </button>
+          </form>
         </section>
 
         <section className="panel index-panel">
@@ -260,7 +281,7 @@ function App() {
                   <ul className="citation-list">
                     {answerResult.citations.map((citation, index) => (
                       <li key={`${citation.filename}-${citation.chunk_id}-${index}`}>
-                        <span className="citation-number">{index + 1}</span>
+                        <span className="citation-number">{citation.source_number}</span>
                         <span className="citation-file">{citation.filename}</span>
                         <span className="muted">str. {citation.page_number}</span>
                         <span className="muted citation-chunk">{citation.chunk_id}</span>
@@ -271,12 +292,16 @@ function App() {
                 ) : <p className="muted">Nie zwrócono cytowań.</p>}
               </div>
 
+              {(answerResult.invalid_citations?.length > 0 || answerResult.uncited_sentences?.length > 0) && (
+                <p role="alert">Uwaga: odpowiedź zawiera odwołania spoza listy źródeł lub zdania bez cytowania. Sprawdź ją w dokumentach.</p>
+              )}
+
               <div className="source-section">
-                <h3>Fragmenty źródłowe</h3>
+                <h3>Wyszukane fragmenty źródłowe</h3>
                 {answerResult.sources?.length ? answerResult.sources.map((source) => (
                   <details className="source-item" key={`${source.filename}-${source.chunk_id}`}>
                     <summary>
-                      <span>Źródło {source.source_number}</span>
+                      <span>Źródło {source.source_number}{answerResult.cited_sources?.some((cited) => cited.source_number === source.source_number) ? ' — cytowane' : ''}</span>
                       <span className="source-title">{source.filename}</span>
                       <span className="muted">str. {source.page_number}</span>
                     </summary>
@@ -296,6 +321,10 @@ function App() {
           )}
 
           <form className="question-card" onSubmit={handleAsk}>
+            <label className="rewrite-option" htmlFor="rewrite-query">
+              <input id="rewrite-query" type="checkbox" checked={rewriteQuery} onChange={(event) => setRewriteQuery(event.target.checked)} />
+              <span>Przeformułuj zapytanie przed wyszukiwaniem</span>
+            </label>
             <div className="question-controls">
               <div>
                 <label htmlFor="search-scope">Zakres wyszukiwania</label>

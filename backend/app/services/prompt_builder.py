@@ -1,4 +1,5 @@
 from typing import Any
+from langchain_core.prompts import PromptTemplate
 
 
 def detect_answer_language(question: str) -> str:
@@ -40,9 +41,7 @@ def build_rag_prompt(
         if language == "Polish"
         else "Not enough information was found in the documents."
     )
-    page_label = "s." if language == "Polish" else "p."
-
-    return f"""
+    template = PromptTemplate.from_template("""
 You are an assistant for analyzing scientific publications in a retrieval-augmented generation (RAG) system.
 
 Answer language: {language}
@@ -54,8 +53,8 @@ Rules:
   "{missing_info}"
 - Be concise, technical, and clear.
 - Write citations next to the claims they support.
-- For Polish answers, cite as [filename, {page_label} page_number].
-- For English answers, cite as [filename, {page_label} page_number].
+- Use only numeric references such as [1] or [2], matching the source number.
+- Include a reference for each factual sentence, immediately after its final punctuation.
 - Cite only information directly supported by a supplied fragment.
 - Do not copy whole source fragments into the answer.
 - Do not add sections that the user did not request.
@@ -68,4 +67,5 @@ Source fragments:
 {context}
 
 Answer:
-""".strip()
+""".strip())
+    return template.format(language=language, missing_info=missing_info, question=question, context=context)

@@ -31,6 +31,14 @@ export function uploadDocument(file) {
   return request('/documents/upload', { method: 'POST', body })
 }
 
+export function importArxiv(identifier) {
+  return request('/documents/import-arxiv', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier }),
+  })
+}
+
 export function indexDocument(filename, chunkSize, overlap) {
   const params = new URLSearchParams({
     chunk_size: String(chunkSize),
@@ -53,7 +61,7 @@ export function deleteDocument(filename) {
   return request(`/documents/${encodeURIComponent(filename)}`, { method: 'DELETE' })
 }
 
-export function askQuestion({ question, filename, topK }) {
+export function askQuestion({ question, filename, topK, rewriteQuery }) {
   return request('/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -61,6 +69,7 @@ export function askQuestion({ question, filename, topK }) {
       question,
       top_k: topK,
       filename: filename || null,
+      rewrite_query: rewriteQuery,
     }),
   })
 }

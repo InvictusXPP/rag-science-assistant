@@ -16,6 +16,7 @@ __pycache__/
 .ruff_cache/
 
 # Local document/vector data (recreate by uploading and indexing PDFs)
+output/
 backend/app/data/pdfs/*
 !backend/app/data/pdfs/.gitkeep
 backend/app/data/chroma/

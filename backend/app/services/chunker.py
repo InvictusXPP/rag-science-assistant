@@ -22,13 +22,14 @@ def split_text_into_chunks(
 
     while start < len(text):
         end = min(start + chunk_size, len(text))
-        chunk_text = text[start:end].strip()
+        raw_text = text[start:end]
+        chunk_text = raw_text.strip()
         if chunk_text:
             chunks.append(
                 {
                     "text": chunk_text,
-                    "start_char": start,
-                    "end_char": end,
+                    "start_char": start + len(raw_text) - len(raw_text.lstrip()),
+                    "end_char": end - (len(raw_text) - len(raw_text.rstrip())),
                 }
             )
         if end >= len(text):
@@ -65,3 +66,37 @@ def create_chunks_from_pages(
             counter += 1
 
     return all_chunks
+
+
+def limit_chunks_to_model_tokens(chunks: list[dict[str, Any]], tokenizer: Any, max_tokens: int) -> list[dict[str, Any]]:
+    """Split character windows on token boundaries while retaining page offsets."""
+    token_budget = max_tokens - tokenizer.num_special_tokens_to_add(pair=False)
+    if token_budget < 1:
+        raise ValueError("Limit modelu nie pozostawia miejsca na treść fragmentu.")
+    bounded = []
+    for chunk in chunks:
+        text = chunk["text"]
+        offsets = tokenizer(text, add_special_tokens=False, truncation=False, return_offsets_mapping=True)["offset_mapping"]
+        if not offsets:
+            continue
+        offset = 0
+        while offset < len(offsets):
+            next_offset = min(offset + token_budget, len(offsets))
+            start = 0 if offset == 0 else offsets[offset][0]
+            while True:
+                end = len(text) if next_offset == len(offsets) else offsets[next_offset][0]
+                raw_segment = text[start:end]
+                segment = raw_segment.strip()
+                token_count = len(tokenizer(segment, add_special_tokens=True, truncation=False)["input_ids"])
+                if token_count <= max_tokens or next_offset == offset + 1:
+                    break
+                next_offset -= 1
+            if token_count > max_tokens:
+                raise ValueError("Nie udało się podzielić tekstu w limicie tokenów modelu.")
+            offset = next_offset
+            if not segment:
+                continue
+            bounded.append({**chunk, "chunk_id": f"chunk_{len(bounded) + 1}", "text": segment,
+                            "start_char": chunk["start_char"] + start + len(raw_segment) - len(raw_segment.lstrip()),
+                            "end_char": chunk["start_char"] + end - (len(raw_segment) - len(raw_segment.rstrip()))})
+    return bounded

@@ -10,7 +10,7 @@ load_dotenv(ENV_PATH)
 
 
 def _get_model_name() -> str:
-    return os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    return os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 
 def _get_client():

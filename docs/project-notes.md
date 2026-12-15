@@ -1,67 +1,28 @@
-# Notatki projektowe do pracy inżynierskiej
+# Notatki projektowe
 
 ## Cel
 
-System ma umożliwiać semantyczne przeszukiwanie publikacji naukowych w PDF i generowanie odpowiedzi opartych na źródłach z cytowaniem nazwy pliku oraz numeru strony.
+System umożliwia semantyczne przeszukiwanie publikacji naukowych w formacie PDF i przygotowanie odpowiedzi na podstawie wybranych fragmentów dokumentów.
 
-## Odtworzony stos technologiczny
+## Technologie
 
-- Frontend: React, Vite, JavaScript, CSS.
-- Backend: Python, FastAPI, Uvicorn.
-- PDF: PyMuPDF.
-- Embeddingi: SentenceTransformers, `paraphrase-multilingual-MiniLM-L12-v2`.
-- Baza wektorowa: ChromaDB.
-- LLM: Gemini API.
-- Środowisko developerskie: GitHub Codespaces, Git.
+- Aplikacja kliencka: React, Vite, JavaScript i CSS.
+- Aplikacja serwerowa: Python, FastAPI i Uvicorn.
+- Odczyt PDF: PyMuPDF.
+- Embeddingi: Sentence Transformers, model `paraphrase-multilingual-MiniLM-L12-v2`.
+- Wyszukiwanie wektorowe: ChromaDB.
+- Katalog metadanych dokumentów: opcjonalny PostgreSQL.
+- Przygotowanie promptu: LangChain Core.
+- Model językowy: Gemini API.
 
-## Historia problemów z zachowanego kontekstu rozmowy
+## Przetwarzanie dokumentów
 
-### Pytania po polsku i publikacje po angielsku
+Dokumenty są dodawane jako pliki PDF lub pobierane z arXiv. Tekst jest odczytywany strona po stronie i dzielony na fragmenty z uwzględnieniem limitu 128 tokenów modelu embeddingów. Wektory, tekst i metadane fragmentów są zapisywane w ChromaDB. PostgreSQL może przechowywać metadane plików po ustawieniu `DATABASE_URL`.
 
-Początkowo wykorzystywany był model `all-MiniLM-L6-v2`. W testach pytania w języku polskim zadawane do angielskich publikacji nie zawsze prowadziły do trafnych wyników. Następnie zmieniono embedding model na wielojęzyczny `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`.
+## Odpowiedzi i źródła
 
-Dodatkowo dodano etap `generate_search_query()`, który przekształca pytanie w krótkie angielskie zapytanie semantyczne.
+Pytanie można przeformułować przed wyszukiwaniem. System pobiera fragmenty, przekazuje je do modelu i analizuje numery cytowań w otrzymanej odpowiedzi. Interfejs rozróżnia fragmenty wyszukane i przywołane w odpowiedzi. Trafność odpowiedzi i cytowań wymaga weryfikacji z publikacją.
 
-Przykład z testów:
-- Pytanie: `Czym jest BERT?`
-- Zapytanie: `BERT bidirectional encoder representations transformers pre-training language understanding`
-- Wyniki z `bert_2018.pdf` miały odległości: około `0.4925`, `0.5558`, `0.6000`.
+## Testowanie
 
-Wcześniejszy nietrafny przypadek zwracał fragment z `rag_lewis_2020.pdf`, gdzie BERT był wymieniony w bibliografii. Pokazało to, że system może znaleźć tematycznie podobną wzmiankę, która nie odpowiada na pytanie. To uzasadnia testy jakości retrievalu i ostrożną interpretację cytowań.
-
-### Konfiguracja Gemini
-
-Wystąpił problem z błędem informującym o braku `GEMINI_API_KEY`, ponieważ plik `.env` nie znajdował się w ścieżce oczekiwanej przez backend. W odtworzonej wersji backend ładuje `backend/.env`. Sekrety nie powinny być commitowane do repozytorium.
-
-### Codespaces i porty
-
-Backend uruchamiany był komendą:
-
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-```
-
-Frontend React/Vite działa na porcie `5173`. Frontend korzysta z proxy Vite do backendu pod `http://127.0.0.1:8000`.
-
-### Interfejs
-
-Ustalony kierunek wyglądu:
-- czarne, szare i białe kolory,
-- minimalistyczne panele,
-- lewa kolumna z uploadem i indeksowaniem,
-- środkowy panel z wyszukiwaniem, odpowiedzią i cytowaniami,
-- prawa kolumna z listą dokumentów i statystykami,
-- ograniczenie wysokości desktopowego układu do `100dvh`,
-- wewnętrzne przewijanie listy dokumentów i wyników,
-- długie nazwy dokumentów zawijane wewnątrz panelu.
-
-## Co należy jeszcze zweryfikować po odtworzeniu
-
-1. Zainstalować zależności w czystym środowisku.
-2. Przetestować upload PDF i ekstrakcję tekstu.
-3. Zaindeksować ponownie wszystkie potrzebne dokumenty.
-4. Sprawdzić odpowiedzi z cytowaniami na kilku publikacjach.
-5. Dodać własny zestaw pytań testowych i ocenić trafność źródeł.
-6. Rozważyć próg odrzucania słabych wyników, po eksperymentalnym ustaleniu jego wartości.
-7. Zmierzyć czas indeksowania i odpowiedzi.
-8. Sprawdzić przypadki PDF-ów skanowanych, pustych i uszkodzonych.
+Testy jednostkowe znajdują się w katalogu `backend/tests`. Uruchomienie aplikacji oraz konfigurację bazy opisano w pliku `README.md`.
