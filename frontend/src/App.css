@@ -461,11 +461,18 @@ button:disabled {
   background: #171717;
 }
 
+.search-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin-bottom: 14px;
+}
+
 .rewrite-option {
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  margin: 0 0 14px;
+  margin: 0;
   color: #c5c5c5;
   font-size: 12px;
   font-weight: 500;
@@ -491,7 +498,8 @@ button:disabled {
 
 .question-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 105px;
+  grid-template-columns: minmax(0, 1fr) 185px;
+  align-items: end;
   gap: 12px;
   margin-bottom: 12px;
 }
@@ -1014,7 +1022,7 @@ button:disabled {
   }
 
   .question-controls {
-    grid-template-columns: minmax(0, 1fr) 80px;
+    grid-template-columns: minmax(0, 1fr) 150px;
   }
 
   .question-card {

@@ -292,8 +292,11 @@ function App() {
                 ) : <p className="muted">Nie zwrócono cytowań.</p>}
               </div>
 
-              {(answerResult.invalid_citations?.length > 0 || answerResult.uncited_sentences?.length > 0) && (
-                <p role="alert">Uwaga: odpowiedź zawiera odwołania spoza listy źródeł lub zdania bez cytowania. Sprawdź ją w dokumentach.</p>
+              {answerResult.invalid_citations?.length > 0 && (
+                <p role="alert">Uwaga: numery cytowań spoza listy źródeł: {answerResult.invalid_citations.map((number) => `[${number}]`).join(', ')}. Sprawdź odpowiedź w dokumentach.</p>
+              )}
+              {answerResult.uncited_sentences?.length > 0 && (
+                <p role="alert">Uwaga: odpowiedź zawiera zdania bez poprawnego cytowania. Sprawdź je w dokumentach.</p>
               )}
 
               <div className="source-section">
@@ -321,10 +324,12 @@ function App() {
           )}
 
           <form className="question-card" onSubmit={handleAsk}>
-            <label className="rewrite-option" htmlFor="rewrite-query">
-              <input id="rewrite-query" type="checkbox" checked={rewriteQuery} onChange={(event) => setRewriteQuery(event.target.checked)} />
-              <span>Przeformułuj zapytanie przed wyszukiwaniem</span>
-            </label>
+            <div className="search-options">
+              <label className="rewrite-option" htmlFor="rewrite-query">
+                <input id="rewrite-query" type="checkbox" checked={rewriteQuery} onChange={(event) => setRewriteQuery(event.target.checked)} />
+                <span>Przeformułuj zapytanie przed wyszukiwaniem</span>
+              </label>
+            </div>
             <div className="question-controls">
               <div>
                 <label htmlFor="search-scope">Zakres wyszukiwania</label>
@@ -334,7 +339,7 @@ function App() {
                 </select>
               </div>
               <div>
-                <label htmlFor="top-k">Top-k</label>
+                <label htmlFor="top-k">Maks. liczba fragmentów</label>
                 <select id="top-k" value={topK} onChange={(event) => setTopK(Number(event.target.value))}>
                   {[3, 5, 7, 10, 12, 15].map((value) => <option key={value} value={value}>{value}</option>)}
                 </select>
