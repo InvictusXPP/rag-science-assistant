@@ -53,7 +53,7 @@ Rules:
   "{missing_info}"
 - Be concise, technical, and clear.
 - Write citations next to the claims they support.
-- Use only numeric references such as [1] or [2], matching the source number.
+- Use only numeric references such as [1], [1][2], or [1, 2], matching the source numbers.
 - Include a reference for each factual sentence, immediately after its final punctuation.
 - Cite only information directly supported by a supplied fragment.
 - Do not copy whole source fragments into the answer.

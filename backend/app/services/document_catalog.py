@@ -1,5 +1,6 @@
 """Optional PostgreSQL catalog; PDFs remain files and embeddings remain in Chroma."""
 import os
+from contextlib import contextmanager
 import psycopg
 
 
@@ -13,25 +14,44 @@ def ensure_schema(conn):
         source TEXT NOT NULL, arxiv_id TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
 
 
-def upsert_document(filename: str, size_bytes: int, source: str = "upload", arxiv_id: str | None = None):
+@contextmanager
+def transaction():
+    """Keep catalog changes uncommitted until related operations complete."""
     if not is_configured():
-        return False
+        yield None
+        return
     with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5) as conn:
         ensure_schema(conn)
+        yield conn
+
+
+def store_in_transaction(conn, filename: str, size_bytes: int, source: str, arxiv_id: str | None = None):
+    if conn is not None:
         conn.execute("""INSERT INTO documents (filename, size_bytes, source, arxiv_id)
             VALUES (%s, %s, %s, %s)
             ON CONFLICT (filename) DO UPDATE SET size_bytes = EXCLUDED.size_bytes,
             source = EXCLUDED.source, arxiv_id = EXCLUDED.arxiv_id, updated_at = now()""",
             (filename, size_bytes, source, arxiv_id))
+
+
+def remove_in_transaction(conn, filename: str):
+    if conn is not None:
+        conn.execute("DELETE FROM documents WHERE filename = %s", (filename,))
+
+
+def upsert_document(filename: str, size_bytes: int, source: str = "upload", arxiv_id: str | None = None):
+    if not is_configured():
+        return False
+    with transaction() as conn:
+        store_in_transaction(conn, filename, size_bytes, source, arxiv_id)
     return True
 
 
 def delete_document(filename: str):
     if not is_configured():
         return False
-    with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5) as conn:
-        ensure_schema(conn)
-        conn.execute("DELETE FROM documents WHERE filename = %s", (filename,))
+    with transaction() as conn:
+        remove_in_transaction(conn, filename)
     return True
 
 

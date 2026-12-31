@@ -32,15 +32,25 @@ def delete_document_chunks(filename: str) -> int:
     return len(ids)
 
 
+def snapshot_document_chunks(filename: str) -> dict[str, Any]:
+    return get_collection().get(
+        where={"filename": filename}, include=["documents", "metadatas", "embeddings"]
+    )
+
+
+def restore_document_chunks(snapshot: dict[str, Any]) -> None:
+    if snapshot.get("ids"):
+        get_collection().upsert(
+            ids=snapshot["ids"], documents=snapshot["documents"],
+            metadatas=snapshot["metadatas"], embeddings=snapshot["embeddings"],
+        )
+
+
 def index_chunks(
     filename: str,
     chunks_with_embeddings: list[dict[str, Any]],
 ) -> dict[str, Any]:
     collection = get_collection()
-
-    # Remove old chunks first so re-indexing with new chunk parameters
-    # cannot leave stale chunks from a previous version.
-    delete_document_chunks(filename)
 
     ids: list[str] = []
     documents: list[str] = []
@@ -61,13 +71,15 @@ def index_chunks(
             }
         )
 
-    if ids:
-        collection.upsert(
-            ids=ids,
-            documents=documents,
-            embeddings=embeddings,
-            metadatas=metadatas,
-        )
+    previous = snapshot_document_chunks(filename)
+    try:
+        delete_document_chunks(filename)
+        if ids:
+            collection.upsert(ids=ids, documents=documents, embeddings=embeddings, metadatas=metadatas)
+    except Exception:
+        delete_document_chunks(filename)
+        restore_document_chunks(previous)
+        raise
 
     return {
         "collection": COLLECTION_NAME,

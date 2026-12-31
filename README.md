@@ -118,6 +118,8 @@ Pierwsze uruchomienie modelu embeddingów może potrwać dłużej, ponieważ bib
 
 ### PostgreSQL i ponowne indeksowanie
 
+Przesłanie PDF lub import z arXiv dla istniejącej nazwy kończy się komunikatem o konflikcie; istniejący dokument nie jest nadpisywany. Aby wgrać inną wersję pod tą samą nazwą, należy najpierw usunąć poprzedni dokument, a następnie dodać i zaindeksować nowy.
+
 PostgreSQL przechowuje metadane plików: nazwę, rozmiar, sposób dodania i opcjonalny identyfikator arXiv. Pliki PDF pozostają na dysku, a fragmenty i embeddingi w ChromaDB. Aby włączyć katalog, uruchom własny serwer PostgreSQL lub użyj pliku `compose.yaml`. Przykład w PowerShell, po zainstalowaniu Docker Desktop:
 
 ```powershell
@@ -128,6 +130,7 @@ docker compose up -d
 Następnie ustaw w `backend/.env` parametr `DATABASE_URL=postgresql://rag_user:lokalne-haslo-testowe@localhost:5432/rag_science`. Używaj własnego hasła i nie publikuj pliku `.env`. Po uruchomieniu aplikacja tworzy tabelę i rejestruje również wcześniej dodane pliki. Bez `DATABASE_URL` katalog PostgreSQL jest wyłączony.
 
 Po zmianie algorytmu podziału, aby zastosować limit modelu wynoszący 128 tokenów do zapisanych dokumentów, wybierz **Indeksuj wszystkie**. Zastąpi to dotychczasowe fragmenty w indeksie ChromaDB. Istniejący `GEMINI_MODEL` w pliku `backend/.env` ma pierwszeństwo przed nowym ustawieniem domyślnym; w razie potrzeby należy go samodzielnie zmienić.
+
 
 ## Testy
 

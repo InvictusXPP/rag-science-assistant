@@ -1,4 +1,5 @@
 import os
+import logging
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -7,6 +8,7 @@ from google.genai import types
 
 ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
 load_dotenv(ENV_PATH)
+logger = logging.getLogger(__name__)
 
 
 def _get_model_name() -> str:
@@ -47,6 +49,7 @@ def generate_search_query(question: str) -> str:
     """
     client = _get_client()
     if client is None:
+        logger.warning("Przeformułowanie pominięto: brak klucza Gemini; użyto oryginalnego pytania.")
         return question.strip()
 
     prompt = f"""
@@ -73,6 +76,10 @@ Search query:
             config=types.GenerateContentConfig(temperature=0.0),
         )
         result = (response.text or "").strip()
-        return result or question.strip()
-    except Exception:
+        if not result:
+            logger.warning("Przeformułowanie zwróciło pustą odpowiedź; użyto oryginalnego pytania.")
+            return question.strip()
+        return result
+    except Exception as exc:
+        logger.warning("Przeformułowanie nie powiodło się (%s); użyto oryginalnego pytania.", type(exc).__name__)
         return question.strip()

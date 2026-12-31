@@ -1,15 +1,22 @@
 from pathlib import Path
+import logging
 import shutil
+from tempfile import TemporaryDirectory
+from threading import RLock
 from typing import Any
+from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.services.answer_generator import prepare_sources
 from app.services.arxiv_import import download_arxiv_pdf
 from app.services import document_catalog
 from app.services.citation_parser import analyze_citations
-from app.services.chunker import create_chunks_from_pages, limit_chunks_to_model_tokens
+from app.services.chunker import create_chunks_from_pages, limit_chunks_to_model_tokens, validate_chunk_parameters
 from app.services.embeddings import (
     generate_embedding,
     generate_embeddings_for_chunks,
@@ -19,12 +26,15 @@ from app.services.embeddings import (
 from app.services.llm_client import generate_llm_answer, generate_search_query
 from app.services.pdf_extractor import extract_text_from_pdf
 from app.services.prompt_builder import build_rag_prompt
+from app.services.source_selection import select_sources
 from app.services.vector_store import (
     COLLECTION_NAME,
     delete_document_chunks,
     get_collection_count,
     index_chunks,
+    restore_document_chunks,
     search_similar_chunks,
+    snapshot_document_chunks,
 )
 
 app = FastAPI(
@@ -36,6 +46,28 @@ app = FastAPI(
 DATA_DIR = Path(__file__).resolve().parent / "data"
 PDF_DIR = DATA_DIR / "pdfs"
 PDF_DIR.mkdir(parents=True, exist_ok=True)
+document_lock = RLock()
+logger = logging.getLogger(__name__)
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation_error(request: Request, exc: RequestValidationError):
+    """Use HTTP 400 for malformed chunk parameters on chunk-related endpoints."""
+    chunk_routes = {"get_document_chunks", "get_document_embeddings", "index_document", "index_all_documents"}
+    route = request.scope.get("route")
+    errors = exc.errors()
+    if (getattr(route, "name", None) in chunk_routes and errors
+            and all(tuple(error.get("loc", ())) in {("query", "chunk_size"), ("query", "overlap")}
+                    for error in errors)):
+        return JSONResponse(status_code=400, content={"detail": "chunk_size i overlap muszą być liczbami całkowitymi."})
+    return await request_validation_exception_handler(request, exc)
+
+
+def check_chunk_parameters(chunk_size: int, overlap: int) -> None:
+    try:
+        validate_chunk_parameters(chunk_size, overlap)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 class AskRequest(BaseModel):
@@ -86,15 +118,44 @@ def index_pdf(
     chunk_size: int = 1000,
     overlap: int = 150,
 ) -> dict[str, Any]:
-    extracted, chunks = read_and_chunk(filename, chunk_size, overlap)
-    chunks_with_embeddings = generate_embeddings_for_chunks(chunks)
-    indexed = index_chunks(filename, chunks_with_embeddings)
-    return {
-        **indexed,
-        "pages_count": extracted["pages_count"],
-        "embedding_model": MODEL_NAME,
-        "collection_count": get_collection_count(),
-    }
+    with document_lock:
+        extracted, chunks = read_and_chunk(filename, chunk_size, overlap)
+        chunks_with_embeddings = generate_embeddings_for_chunks(chunks)
+        indexed = index_chunks(filename, chunks_with_embeddings)
+        return {
+            **indexed,
+            "pages_count": extracted["pages_count"],
+            "embedding_model": MODEL_NAME,
+            "collection_count": get_collection_count(),
+        }
+
+
+def store_document(stream, filename: str, source: str, arxiv_id: str | None = None) -> dict[str, Any]:
+    """Store a new PDF and catalog entry, compensating for failed operations."""
+    destination = PDF_DIR / filename
+    installed = False
+    with document_lock:
+        if destination.exists():
+            raise HTTPException(status_code=409, detail=f"Dokument {filename} już istnieje.")
+        if snapshot_document_chunks(filename)["ids"]:
+            raise HTTPException(status_code=409, detail="Indeks zawiera fragmenty dokumentu o tej nazwie; konieczne jest uporządkowanie danych.")
+        try:
+            with document_catalog.transaction() as conn:
+                with destination.open("xb") as output:
+                    installed = True
+                    shutil.copyfileobj(stream, output)
+                size = destination.stat().st_size
+                document_catalog.store_in_transaction(conn, filename, size, source, arxiv_id)
+                cataloged = conn is not None
+        except FileExistsError as exc:
+            if installed:
+                destination.unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail=f"Dokument {filename} już istnieje.") from exc
+        except Exception:
+            if installed:
+                destination.unlink(missing_ok=True)
+            raise
+    return {"filename": filename, "size_bytes": size, "cataloged": cataloged}
 
 
 @app.get("/")
@@ -132,44 +193,54 @@ def upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
     if not filename or not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Dozwolone są wyłącznie pliki PDF.")
 
-    destination = PDF_DIR / filename
     try:
-        if destination.exists():
-            delete_document_chunks(filename)
-        with destination.open("wb") as output:
-            shutil.copyfileobj(file.file, output)
+        result = store_document(file.file, filename, "upload")
     finally:
         file.file.close()
-
-    return {
-        "message": "Dokument został przesłany.",
-        "filename": filename,
-        "size_bytes": destination.stat().st_size,
-        "cataloged": document_catalog.upsert_document(filename, destination.stat().st_size),
-    }
+    return {"message": "Dokument został przesłany.", **result}
 
 
 @app.post("/documents/import-arxiv")
 def import_arxiv_document(request: ArxivRequest) -> dict[str, Any]:
     import httpx
     try:
-        result = download_arxiv_pdf(request.identifier, PDF_DIR)
+        with TemporaryDirectory(prefix=".import-", dir=PDF_DIR) as temporary_dir:
+            result = download_arxiv_pdf(request.identifier, Path(temporary_dir))
+            with (Path(temporary_dir) / result["filename"]).open("rb") as pdf:
+                stored = store_document(pdf, result["filename"], "arxiv", result["arxiv_id"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Nie udało się pobrać publikacji z arXiv: {exc}") from exc
-    result["cataloged"] = document_catalog.upsert_document(result["filename"], result["size_bytes"], "arxiv", result["arxiv_id"])
-    return result
+    return {**result, **stored}
 
 
 @app.delete("/documents/{filename}")
 def delete_document(filename: str) -> dict[str, Any]:
-    path = safe_pdf_path(filename)
-    removed_chunks = delete_document_chunks(filename)
-    path.unlink()
-    document_catalog.delete_document(filename)
+    with document_lock:
+        path = safe_pdf_path(filename)
+        snapshot = snapshot_document_chunks(filename)
+        backup = PDF_DIR / f".delete-{uuid4().hex}.backup"
+        moved = False
+        try:
+            with document_catalog.transaction() as conn:
+                path.rename(backup)
+                moved = True
+                document_catalog.remove_in_transaction(conn, filename)
+                removed_chunks = delete_document_chunks(filename)
+        except Exception:
+            try:
+                restore_document_chunks(snapshot)
+            finally:
+                if moved:
+                    backup.rename(path)
+            raise
+        try:
+            backup.unlink()
+        except OSError:
+            logger.exception("Nie udało się usunąć kopii po usunięciu dokumentu: %s", backup.name)
     return {
         "message": "Dokument został usunięty.",
         "filename": filename,
@@ -191,8 +262,7 @@ def get_document_chunks(
     chunk_size: int = 1000,
     overlap: int = 150,
 ) -> dict[str, Any]:
-    if overlap >= chunk_size:
-        raise HTTPException(status_code=400, detail="overlap musi być mniejsze niż chunk_size.")
+    check_chunk_parameters(chunk_size, overlap)
     extracted, chunks = read_and_chunk(filename, chunk_size, overlap)
     return {
         "filename": filename,
@@ -221,8 +291,7 @@ def get_document_embeddings(
     chunk_size: int = 1000,
     overlap: int = 150,
 ) -> dict[str, Any]:
-    if overlap >= chunk_size:
-        raise HTTPException(status_code=400, detail="overlap musi być mniejsze niż chunk_size.")
+    check_chunk_parameters(chunk_size, overlap)
     extracted, chunks = read_and_chunk(filename, chunk_size, overlap)
     embedded = generate_embeddings_for_chunks(chunks)
     return {
@@ -249,8 +318,7 @@ def index_document(
     chunk_size: int = 1000,
     overlap: int = 150,
 ) -> dict[str, Any]:
-    if overlap >= chunk_size:
-        raise HTTPException(status_code=400, detail="overlap musi być mniejsze niż chunk_size.")
+    check_chunk_parameters(chunk_size, overlap)
     try:
         return index_pdf(filename, chunk_size, overlap)
     except HTTPException:
@@ -264,8 +332,7 @@ def index_all_documents(
     chunk_size: int = 1000,
     overlap: int = 150,
 ) -> dict[str, Any]:
-    if overlap >= chunk_size:
-        raise HTTPException(status_code=400, detail="overlap musi być mniejsze niż chunk_size.")
+    check_chunk_parameters(chunk_size, overlap)
 
     results = []
     errors = []
@@ -321,8 +388,8 @@ def vector_store_status() -> dict[str, Any]:
 def preview_rag_prompt(request: AskRequest) -> dict[str, Any]:
     query_for_search = request.search_query or (generate_search_query(request.question) if request.rewrite_query else request.question.strip())
     embedding = generate_embedding(query_for_search)
-    results = search_similar_chunks(embedding, request.top_k, request.filename)
-    sources = prepare_sources(results)
+    results = search_similar_chunks(embedding, request.top_k * 3, request.filename)
+    sources = prepare_sources(select_sources(results, request.top_k))
     return {
         "question": request.question,
         "search_query": query_for_search,
@@ -342,11 +409,8 @@ def ask_question(request: AskRequest) -> dict[str, Any]:
     query_for_search = request.search_query or (generate_search_query(question) if request.rewrite_query else question)
     query_embedding = generate_embedding(query_for_search)
     search_results = search_similar_chunks(
-        query_embedding=query_embedding,
-        top_k=request.top_k,
-        filename=request.filename,
-    )
-    sources = prepare_sources(search_results)
+        query_embedding=query_embedding, top_k=request.top_k * 3, filename=request.filename)
+    sources = prepare_sources(select_sources(search_results, request.top_k))
 
     if not sources:
         return {

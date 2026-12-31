@@ -1,18 +1,23 @@
 from typing import Any
 
 
-def split_text_into_chunks(
-    text: str,
-    chunk_size: int = 1000,
-    overlap: int = 150,
-) -> list[dict[str, Any]]:
-    """Split text into overlapping character windows."""
+def validate_chunk_parameters(chunk_size: int, overlap: int) -> None:
+    """Reject invalid character-window parameters before processing text."""
     if chunk_size <= 0:
         raise ValueError("chunk_size musi być większe od 0.")
     if overlap < 0:
         raise ValueError("overlap nie może być ujemny.")
     if overlap >= chunk_size:
         raise ValueError("overlap musi być mniejsze niż chunk_size.")
+
+
+def split_text_into_chunks(
+    text: str,
+    chunk_size: int = 1000,
+    overlap: int = 150,
+) -> list[dict[str, Any]]:
+    """Split text into overlapping character windows."""
+    validate_chunk_parameters(chunk_size, overlap)
     if not text:
         return []
 
